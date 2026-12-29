@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime
 
-from phase2.query import execute_query
+from phase2.query import execute_query, match_registered_predicate
 
 from phase2.query import QueryRoutingError, route_query
 
@@ -62,6 +62,25 @@ class QueryRoutingTests(unittest.TestCase):
         self.assertEqual(residence.predicate, "lives_in")
         self.assertEqual(employment.subject, "Priya")
         self.assertEqual(employment.predicate, "works_at")
+
+    def test_first_person_investment_question_routes_to_investment_predicate(self):
+        route = route_query("Where am I investing?")
+
+        self.assertEqual(route.kind, "current")
+        self.assertIsNone(route.subject)
+        self.assertEqual(route.predicate, "invests_in")
+
+    def test_custom_predicate_can_be_matched_from_question_text(self):
+        self.assertEqual(
+            match_registered_predicate("What was my salary last year?", {"salary", "likes"}),
+            "salary",
+        )
+
+    def test_location_alias_question_routes_canonical_object(self):
+        route = route_query("Does Ram live in Bangalore?")
+        self.assertEqual(route.subject, "Ram")
+        self.assertEqual(route.predicate, "lives_in")
+        self.assertEqual(route.object_value, "Bengaluru")
 
 
 if __name__ == "__main__":

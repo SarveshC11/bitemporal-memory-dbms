@@ -40,11 +40,15 @@ repository. An LLM adapter can return JSON text or a Python mapping shaped like:
 "confidence":0.9,"time_expression":"last week"}]}
 ```
 
-It resolves dates relative to the conversation timestamp, maps predicate
-synonyms to the controlled vocabulary, resolves aliases such as `Blr` to
-`Bengaluru`, and rejects unknown or malformed output. The
+It resolves dates relative to the conversation timestamp and maps known
+predicate synonyms and entity aliases such as `Blr` to `Bengaluru`. The LLM
+extractor can also create a normalized predicate for a fact outside the
+predefined vocabulary; the app registers these text-valued predicates in the
+database as needed. The deterministic demo extractor remains intentionally
+limited and does not provide general-purpose extraction. The
 `phase2.store.remember_facts` helper writes normalized facts through the Phase 1
-`log_source` and `remember` functions. Install its database driver with:
+`log_source` function and interval-aware `remember_interval` function, retaining
+bounded ranges such as “last year.” Install its database driver with:
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -72,7 +76,7 @@ invariant. The application can count resolver calls externally for evaluation.
 | db/001_schema.sql | Tables, range columns, exclusion constraint, and indexes |
 | db/002_triggers.sql | Transaction time, immutability, and append-only enforcement |
 | db/003_functions_views.sql | Fact insertion, supersession, and timeline queries |
-| db/004_seed.sql | Seven predicates and two hand-written conversations |
+| db/004_seed.sql | Eight predicates and two hand-written conversations |
 | tests/005_tests.sql | Twelve Phase 1 database checks |
 | phase2/ | Structured extraction, time resolution, normalization, and persistence |
 | tests/test_phase2.py | Phase 2 unit tests |
@@ -110,8 +114,12 @@ believed_at)`, which compares two valid-time snapshots at a chosen belief time.
 content, while keeping only anonymized counts in `erasure_audit`.
 
 The Python router sends current questions to `current_facts` and explicit
-date/belief questions to `facts_as_of()`. Dates are parameterized; unsupported
-past-belief wording fails instead of silently choosing a date.
+date/belief questions to `facts_as_of()`. It matches registered predicate names
+and known aliases first, then asks the LLM to choose an exact registered
+predicate for other phrasings. Extraction receives the database's registered
+predicate vocabulary so new messages reuse existing predicates. Dates are
+parameterized; unsupported past-belief wording fails instead of silently
+choosing a date.
 
 ## FastAPI application
 
@@ -126,18 +134,26 @@ and prompt. The dashboard displays the extracted facts, current facts, all
 stored fact rows (including both timelines), and the original source text.
 
 Without an LLM key, the app uses a small deterministic demo extractor so the
-complete storage flow can be tested locally. To use an OpenAI-compatible
-structured-output endpoint, set these before starting Docker:
+complete storage flow can be tested locally. The default configuration uses
+Google's native Gemini `generateContent` endpoint. Set your Gemini API key before
+starting or recreating the app container:
 
 ```powershell
-$env:LLM_API_KEY = "your-key"
-$env:LLM_BASE_URL = "https://api.openai.com/v1"
-$env:LLM_MODEL = "gpt-4o-mini"
-docker compose up -d --build
+$env:LLM_API_KEY = "your-new-key"
+docker compose up -d --build --force-recreate app
 ```
 
+The default model is `gemini-3.5-flash-lite`, configured with minimal thinking
+for lower-latency structured extraction. Override `LLM_MODEL` if you prefer a
+different model; other Gemini models use low thinking.
+
 The key is passed to the container through the environment and is not stored
-in the repository. The app API also exposes `POST /api/turn` and `GET
+in the repository. Set `LLM_BASE_URL` and `LLM_MODEL` to use another
+OpenAI-compatible provider. Temporary provider rate-limit and server errors
+are retried twice with backoff. If the configured Gemini model is overloaded
+or times out, extraction falls back to `gemini-3.1-flash-lite`; the selected
+model is included in the `/api/turn` response. Persistent errors include the
+provider's response detail. The app API also exposes `POST /api/turn` and `GET
 /api/state`; Swagger documentation is available at
 <http://localhost:8000/docs>.
 

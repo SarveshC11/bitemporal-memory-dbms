@@ -6,6 +6,8 @@ import calendar
 from datetime import datetime, timedelta
 from typing import Any
 
+from .normalization import ENTITY_ALIASES
+
 
 @dataclass(frozen=True)
 class QueryRoute:
@@ -14,10 +16,28 @@ class QueryRoute:
     believed_at: datetime | None = None
     subject: str | None = None
     predicate: str | None = None
+    object_value: str | None = None
 
 
 class QueryRoutingError(ValueError):
     """Raised when a temporal query contains an unsupported date."""
+
+
+def match_registered_predicate(
+    question: str,
+    predicates: set[str],
+) -> str | None:
+    lowered = question.lower()
+    ordered = sorted(
+        predicates,
+        key=lambda predicate: len(predicate.replace("_", " ")),
+        reverse=True,
+    )
+    for predicate in ordered:
+        phrase = predicate.replace("_", " ").lower()
+        if re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", lowered):
+            return predicate
+    return None
 
 
 _DATE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
@@ -51,7 +71,11 @@ def _extract_subject(question: str) -> str | None:
         value = match.group(1) or match.group(2)
         if value.lower() not in {"the", "system", "i", "you"}:
             return re.sub(r"'s$", "", value, flags=re.IGNORECASE)
-    match = re.search(r"\b(?:did|does|where did|where does)\s+([A-Z][A-Za-z'-]*)", question)
+    match = re.search(
+        r"\b(?:did|does|do|is|was|where did|where does)\s+([A-Za-z][A-Za-z'-]*)",
+        question,
+        re.IGNORECASE,
+    )
     if not match:
         return None
     return re.sub(r"'s$", "", match.group(1), flags=re.IGNORECASE)
@@ -61,16 +85,35 @@ def _extract_predicate(question: str) -> str | None:
     lowered = question.lower()
     if re.search(r"\b(?:favorite|favourite)\s+food\b", lowered):
         return "favourite_food"
+    if re.search(r"\b(?:invest|invests|invested|investing|investment)\b", lowered):
+        return "invests_in"
     if re.search(r"\b(?:like|likes|liked)\b", lowered):
         return "likes"
     if re.search(r"\bwhere\b.*\b(work|employ|job|works)\b|\b(work(ed|s|ing)?|employer|employment)\b", lowered):
         return "works_at"
-    if re.search(r"\bwhere\b.*\b(live|lives|living|based|reside)\b", lowered):
+    if re.search(r"\b(?:live|lives|living|based|reside|resides)\b", lowered):
         return "lives_in"
     if re.search(r"\b(role|job title|position)\b", lowered):
         return "has_role"
     if re.search(r"\bskill(ed|s)?\b", lowered):
         return "skilled_in"
+    return None
+
+
+def _extract_object(question: str) -> str | None:
+    patterns = [
+        r"\binvest(?:ing|ed|s)?\s+in\s+([A-Za-z0-9][A-Za-z0-9 .&'-]*)",
+        r"\b(?:live|lives|living|based|reside|stay|stays)\b\s+(?:in|at)\s+([A-Za-z][A-Za-z .'-]*)",
+        r"\b(?:work|works|worked|working|employer|employed)\b\s+(?:at|for|with|by)\s+([A-Za-z0-9][A-Za-z0-9 .&'-]*)",
+        r"\b(?:like|likes|liked)\s+([A-Za-z][A-Za-z .'-]*)",
+        r"\bfavourite\s+food\s+(?:is|was)\s+([A-Za-z][A-Za-z .'-]*)",
+    ]
+    lowered = question.lower()
+    for pattern in patterns:
+        match = re.search(pattern, question, re.IGNORECASE)
+        if match:
+            value = match.group(1).strip(" ?,.")
+            return ENTITY_ALIASES.get(value.lower(), value)
     return None
 
 
@@ -81,6 +124,7 @@ def route_query(question: str, reference_time: datetime | None = None) -> QueryR
     lowered = question.lower()
     subject = _extract_subject(question)
     predicate = _extract_predicate(question)
+    object_value = _extract_object(question)
 
     if re.search(r"\bwhen\b.*\b(change|changed|supersed|update|updated|correct|corrected)\b", lowered):
         if not subject or not predicate:
@@ -113,7 +157,7 @@ def route_query(question: str, reference_time: datetime | None = None) -> QueryR
     if year_match:
         year = int(year_match.group(1))
         return QueryRoute("as_of", datetime(year, 1, 1), datetime(year, 1, 1), subject, predicate)
-    return QueryRoute("current", subject=subject, predicate=predicate)
+    return QueryRoute("current", subject=subject, predicate=predicate, object_value=object_value)
 
 
 def execute_query(connection: Any, subject: str, predicate: str, route: QueryRoute) -> list[dict[str, Any]]:
@@ -127,25 +171,37 @@ def execute_query(connection: Any, subject: str, predicate: str, route: QueryRou
                 (route.subject or subject, route.predicate or predicate),
             )
         elif route.kind == "current":
+            params: tuple[Any, ...] = (subject, predicate)
+            object_filter = ""
+            if route.object_value:
+                object_filter = " AND lower(object) = lower(%s)"
+                params = (subject, predicate, route.object_value)
             cursor.execute(
                 """
                 SELECT subject, predicate, object, valid_period, confidence, source_id
                 FROM current_facts
                 WHERE lower(subject) = lower(%s) AND predicate = lower(%s)
+                """ + object_filter + """
                 ORDER BY fact_id
                 """,
-                (subject, predicate),
+                params,
             )
         elif route.kind == "as_of" and route.valid_at and route.believed_at:
+            params = (route.valid_at, route.believed_at, subject, predicate)
+            object_filter = ""
+            if route.object_value:
+                object_filter = " AND lower(object) = lower(%s)"
+                params = (route.valid_at, route.believed_at, subject, predicate, route.object_value)
             cursor.execute(
                 """
                 SELECT fact_id, subject, predicate, object, valid_period,
                        sys_period, confidence, source_id
                 FROM facts_as_of(%s, %s)
                 WHERE lower(subject) = lower(%s) AND predicate = lower(%s)
+                """ + object_filter + """
                 ORDER BY fact_id
                 """,
-                (route.valid_at, route.believed_at, subject, predicate),
+                params,
             )
         else:
             raise QueryRoutingError("invalid query route")

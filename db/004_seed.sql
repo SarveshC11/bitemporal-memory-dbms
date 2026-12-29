@@ -9,7 +9,8 @@ INSERT INTO predicates (name, is_single_valued, value_type, description) VALUES
   ('favourite_food', true,  'text',   'favourite food'),
   ('likes',          false, 'text',   'things the person likes'),
   ('speaks',         false, 'entity', 'languages spoken'),
-  ('skilled_in',     false, 'text',   'skills');
+  ('skilled_in',     false, 'text',   'skills'),
+  ('invests_in',     false, 'text',   'companies or assets invested in');
 
 DO $$
 DECLARE s bigint;

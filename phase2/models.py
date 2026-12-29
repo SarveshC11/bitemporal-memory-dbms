@@ -21,4 +21,6 @@ class ExtractedFact:
     valid_from: datetime
     valid_until: Optional[datetime]
     time_precision: str
+    negated: bool = False
+    single_valued: bool = False
 

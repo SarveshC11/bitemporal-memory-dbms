@@ -10,16 +10,31 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from phase2.extraction import ExtractionPipeline
+from phase2.normalization import normalize_predicate
 from phase2.store import postgres_entity_resolver, remember_facts
-from phase2.query import QueryRoutingError, execute_query, route_query
+from phase2.query import (
+    QueryRoutingError,
+    execute_query,
+    match_registered_predicate,
+    route_query,
+)
 
-from .llm import OpenAICompatibleClient, demo_extract
+from .llm import LLMConfigurationError, OpenAICompatibleClient, demo_extract
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
     "host=localhost port=5433 dbname=memory user=memory password=memory",
 )
-PREDICATES = {"works_at", "lives_in", "has_role", "favourite_food", "likes", "speaks", "skilled_in"}
+PREDICATES = {
+    "works_at",
+    "lives_in",
+    "has_role",
+    "favourite_food",
+    "likes",
+    "speaks",
+    "skilled_in",
+    "invests_in",
+}
 
 app = FastAPI(title="Bitemporal Memory Store")
 
@@ -79,19 +94,28 @@ def _json_value(value: Any) -> Any:
     return value
 
 
-def _pipeline(connection: psycopg.Connection[Any], subject: str, occurred_at: datetime) -> ExtractionPipeline:
-    client = OpenAICompatibleClient()
+def _pipeline(
+    connection: psycopg.Connection[Any],
+    subject: str,
+    occurred_at: datetime,
+    client: OpenAICompatibleClient | None = None,
+) -> ExtractionPipeline:
+    client = client or OpenAICompatibleClient()
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT name FROM predicates")
+        allowed_predicates = {row[0] for row in cursor.fetchall()} or set(PREDICATES)
     if client.enabled:
-        extractor = lambda text: client.extract(text, sorted(PREDICATES), subject)
+        extractor = lambda text: client.extract(text, sorted(allowed_predicates), subject)
         ambiguity = client.resolve_ambiguity
     else:
         extractor = lambda text: demo_extract(text, subject, occurred_at)
         ambiguity = None
     return ExtractionPipeline(
-        PREDICATES,
+        allowed_predicates,
         extractor,
         entity_resolver=postgres_entity_resolver(connection),
         ambiguity_resolver=ambiguity,
+        allow_new_predicates=client.enabled,
     )
 
 
@@ -105,7 +129,13 @@ def add_turn(payload: TurnRequest) -> dict[str, Any]:
     occurred_at = payload.occurred_at or datetime.now(timezone.utc)
     try:
         with _connection() as connection:
-            facts = _pipeline(connection, payload.subject, occurred_at).extract(payload.text, occurred_at)
+            llm_client = OpenAICompatibleClient()
+            facts = _pipeline(
+                connection,
+                payload.subject,
+                occurred_at,
+                llm_client,
+            ).extract(payload.text, occurred_at)
             remember_facts(
                 connection, facts, payload.conversation_id, payload.turn_no, payload.text, occurred_at,
                 commit=False,
@@ -113,6 +143,7 @@ def add_turn(payload: TurnRequest) -> dict[str, Any]:
             connection.commit()
             return {
                 "mode": "llm" if OpenAICompatibleClient().enabled else "demo",
+                "model": llm_client.last_model_used if llm_client.enabled else None,
                 "facts": [fact.__dict__ for fact in facts],
                 "stored": len(facts),
             }
@@ -175,15 +206,55 @@ def query(payload: QueryRequest) -> dict[str, Any]:
 def natural_query(payload: NaturalQueryRequest) -> dict[str, Any]:
     try:
         route = route_query(payload.question)
+        client = OpenAICompatibleClient()
+        if not route.subject and not payload.subject and client.enabled:
+            for variant in client.expand_query_variants(payload.question):
+                try:
+                    variant_route = route_query(variant)
+                    if variant_route.subject:
+                        route = variant_route
+                        break
+                except QueryRoutingError:
+                    continue
         subject = payload.subject or route.subject or ""
-        predicate = payload.predicate or route.predicate or ""
+        predicate = payload.predicate or route.predicate
+        with _connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT name FROM predicates")
+                registered_predicates = {row[0] for row in cursor.fetchall()}
+            if predicate:
+                try:
+                    predicate = normalize_predicate(predicate, registered_predicates)
+                except ValueError:
+                    if payload.predicate:
+                        raise QueryRoutingError(f"unknown predicate: {payload.predicate}")
+                    predicate = None
+            if predicate is None:
+                predicate = match_registered_predicate(
+                    payload.question,
+                    registered_predicates,
+                )
+            if predicate is None and client.enabled:
+                predicate = client.resolve_query_predicate(
+                    payload.question,
+                    sorted(registered_predicates),
+                )
         if route.kind in {"current", "as_of"} and (not subject or not predicate):
             raise QueryRoutingError("the question must identify a subject and predicate")
         with _connection() as connection:
             rows = execute_query(connection, subject, predicate, route)
-        return {"route": route.__dict__, "rows": rows}
+        return {
+            "route": {
+                **route.__dict__,
+                "subject": subject or route.subject,
+                "predicate": predicate or route.predicate,
+            },
+            "rows": rows,
+        }
     except (QueryRoutingError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except LLMConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.get("/api/conversations")
@@ -402,7 +473,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--surface2);border
 <div id="queryResult" class="status muted">Pick an example or type a question.</div></div></details>
 
 <details class="card" open><summary>Timeline explorer <small>valid time vs belief time</small></summary><div class="content">
-<div class="grid"><div class="field">Person<input id="timelineSubject" value="Ilina"></div><div class="field">Predicate<select id="timelinePredicate"><option>works_at</option><option>lives_in</option><option selected>has_role</option><option>favourite_food</option><option>likes</option><option>speaks</option><option>skilled_in</option></select></div><div class="field">Valid at (optional)<input id="validAt" type="date"></div><div class="field">Believed at (optional)<input id="believedAt" type="date"></div></div>
+<div class="grid"><div class="field">Person<input id="timelineSubject" value="Ilina"></div><div class="field">Predicate<input id="timelinePredicate" value="has_role" list="predicateOptions"><datalist id="predicateOptions"><option value="works_at"><option value="lives_in"><option value="has_role"><option value="favourite_food"><option value="likes"><option value="speaks"><option value="skilled_in"></datalist></div><div class="field">Valid at (optional)<input id="validAt" type="date"></div><div class="field">Believed at (optional)<input id="believedAt" type="date"></div></div>
 <div class="actions row-gap"><button onclick="loadTimeline()">View timeline</button><span class="muted">Leave both dates empty to see every row ever stored.</span></div><div id="timeline"></div></div></details>
 
 <details class="card" open><summary>Store a new message <small>extract → normalise → remember()</small></summary><div class="content">
@@ -491,6 +562,12 @@ function renderStats(convCount){
  const items=[[people,'people'],[f.length,'stored rows'],[STATE.current.length,'true right now'],[active,'currently believed'],[f.length-active,'superseded rows'],[convCount,'conversations'],[STATE.corrections.length,'manual corrections']];
  $('#stats').innerHTML=items.map(([n,l])=>'<div class="stat"><b>'+esc(n)+'</b><span>'+esc(l)+'</span></div>').join('');
 }
+function renderPredicateOptions(){
+ const current=$('#timelinePredicate').value||'has_role';
+ const names=new Set([...STATE.facts.map(r=>r.predicate),...['works_at','lives_in','has_role','favourite_food','likes','speaks','skilled_in']]);
+ $('#predicateOptions').innerHTML=Array.from(names).sort().map(name=>'<option value="'+esc(name)+'">').join('');
+ $('#timelinePredicate').value=current;
+}
 function usePreset(){const v=$('#queryPreset').value;if(v){$('#question').value=v;naturalQuery()}}
 
 // ---- actions ----
@@ -504,7 +581,7 @@ async function storePrompt(){
 async function naturalQuery(){
  const out=$('#queryResult');out.className='status';out.textContent='Thinking…';
  try{
-  const r=await fetch('/api/natural-query',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:$('#question').value})});
+  const r=await fetch('/api/natural-query',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:$('#question').value,subject:$('#subject').value})});
   const d=await r.json();
   if(!r.ok){out.innerHTML='<span class="error">'+esc(d.detail||'Query failed')+'</span>';return}
   const rt=d.route||{};let h='<div class="route"><span class="badge">route: '+esc(rt.kind)+'</span>';
@@ -580,7 +657,7 @@ function renderFacts(){
 async function refresh(){
  try{
   const r=await fetch('/api/state');const d=await r.json();if(!r.ok)throw new Error(d.detail||'database unavailable');
-  STATE=d;$('#dbStatus').className='dot up';$('#dbStatus').textContent='Database connected';
+  STATE=d;$('#dbStatus').className='dot up';$('#dbStatus').textContent='Database connected';renderPredicateOptions();
   $('#current').innerHTML=table(d.current);renderFacts();$('#corrections').innerHTML=table(d.corrections||[]);$('#sources').innerHTML=table(d.sources);
   renderPeople();renderStats(await loadConversations());
  }catch(exc){$('#dbStatus').className='dot down';$('#dbStatus').textContent='Database unavailable: '+exc.message}

@@ -17,9 +17,9 @@ services:
     container_name: bitemporal-app
     environment:
       DATABASE_URL: host=db port=5432 dbname=memory user=memory password=memory
-      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://generativelanguage.googleapis.com}
       LLM_API_KEY: ${LLM_API_KEY:-}
-      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      LLM_MODEL: ${LLM_MODEL:-gemini-3.5-flash-lite}
     ports:
       - "8000:8000"
     depends_on:

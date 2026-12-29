@@ -99,11 +99,89 @@ def remember_facts(
     """Persist normalized facts using the Phase 1 provenance and remember functions."""
     with connection.cursor() as cursor:
         cursor.execute(
+            "SELECT NULLIF(current_setting('memory.txn_time', true), '')::timestamptz"
+        )
+        has_explicit_txn_time = cursor.fetchone()[0] is not None
+        if not has_explicit_txn_time:
+            cursor.execute(
+                "SELECT set_config('memory.txn_time', clock_timestamp()::text, true)"
+            )
+        cursor.execute(
             "SELECT log_source(%s, %s, %s, %s, %s)",
             (conversation_id, turn_no, "user", content, occurred_at),
         )
         source_id = cursor.fetchone()[0]
         for fact in facts:
+            cursor.execute(
+                """
+                INSERT INTO predicates (name, is_single_valued, value_type, description)
+                VALUES (%s, %s, 'text', %s)
+                ON CONFLICT (name) DO NOTHING
+                """,
+                (
+                    fact.predicate,
+                    fact.single_valued,
+                    fact.predicate.replace("_", " "),
+                ),
+            )
+            if has_explicit_txn_time:
+                cursor.execute(
+                    """
+                    SELECT set_config(
+                        'memory.txn_time',
+                        (current_setting('memory.txn_time')::timestamptz
+                         + interval '1 microsecond')::text,
+                        true
+                    )
+                    """
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT set_config(
+                        'memory.txn_time',
+                        GREATEST(
+                            clock_timestamp(),
+                            current_setting('memory.txn_time')::timestamptz
+                            + interval '1 microsecond'
+                        )::text,
+                        true
+                    )
+                    """
+                )
+            if fact.negated:
+                cursor.execute(
+                    """
+                    UPDATE facts f
+                    SET sys_period = tstzrange(lower(f.sys_period), memory_now(), '[)')
+                    FROM entities s
+                    WHERE s.entity_id = f.subject_id
+                      AND s.canonical_name ILIKE %s
+                      AND f.subject_id = s.entity_id
+                      AND f.predicate_id = (SELECT predicate_id FROM predicates WHERE name = %s)
+                      AND upper_inf(f.sys_period)
+                      AND lower(COALESCE(f.object_text, '')) = lower(%s)
+                    """,
+                    (fact.subject, fact.predicate, fact.object),
+                )
+                cursor.execute(
+                    """
+                    SELECT remember_interval(
+                        %s::text, %s::text, %s::text, %s::bigint,
+                        %s::timestamptz, %s::timestamptz, %s::real
+                    )
+                    """,
+                    (
+                        fact.subject,
+                        fact.predicate,
+                        f"NOT {fact.object}",
+                        source_id,
+                        fact.valid_from,
+                        fact.valid_until,
+                        fact.confidence,
+                    ),
+                )
+                continue
             if ambiguity_resolver:
                 decision = resolve_conflict(
                     connection, fact.subject, fact.predicate, fact.object,
@@ -126,9 +204,9 @@ def remember_facts(
                         )
             cursor.execute(
                 """
-                SELECT remember(
+                SELECT remember_interval(
                     %s::text, %s::text, %s::text, %s::bigint,
-                    %s::timestamptz, %s::real
+                    %s::timestamptz, %s::timestamptz, %s::real
                 )
                 """,
                 (
@@ -137,6 +215,7 @@ def remember_facts(
                     fact.object,
                     source_id,
                     fact.valid_from,
+                    fact.valid_until,
                     fact.confidence,
                 ),
             )

@@ -179,4 +179,46 @@ BEGIN
   RAISE NOTICE 'PASS T12: % fact rows in the store', n;
 END $$;
 
+-- T13: bounded facts split an existing single-valued valid period
+DO $$
+DECLARE s bigint; n int; bounded int;
+BEGIN
+  INSERT INTO predicates(name, is_single_valued, value_type, description)
+  VALUES ('test_salary_interval', true, 'text', 'test salary interval')
+  ON CONFLICT (name) DO NOTHING;
+  PERFORM set_config('memory.txn_time', '2026-10-03 10:00:00+05:30', true);
+  s := log_source('interval-test', 1, 'user', 'salary interval test', now());
+  PERFORM remember_interval(
+    '__interval_test__', 'test_salary_interval', '25000', s,
+    '2024-01-01 00:00:00+05:30', NULL, 0.9
+  );
+  PERFORM set_config(
+    'memory.txn_time',
+    (current_setting('memory.txn_time')::timestamptz + interval '1 microsecond')::text,
+    true
+  );
+  PERFORM remember_interval(
+    '__interval_test__', 'test_salary_interval', '20000', s,
+    '2025-01-01 00:00:00+05:30', '2026-01-01 00:00:00+05:30', 0.95
+  );
+  SELECT count(*) INTO n
+  FROM facts f
+  JOIN entities e ON e.entity_id = f.subject_id
+  WHERE e.canonical_name = '__interval_test__'
+    AND f.predicate_id = (SELECT predicate_id FROM predicates WHERE name='test_salary_interval')
+    AND upper_inf(f.sys_period);
+  SELECT count(*) INTO bounded
+  FROM facts f
+  JOIN entities e ON e.entity_id = f.subject_id
+  WHERE e.canonical_name = '__interval_test__'
+    AND f.predicate_id = (SELECT predicate_id FROM predicates WHERE name='test_salary_interval')
+    AND f.object_text = '20000'
+    AND f.valid_period = tstzrange('2025-01-01 00:00+05:30', '2026-01-01 00:00+05:30', '[)')
+    AND upper_inf(f.sys_period);
+  IF n <> 3 OR bounded <> 1 THEN
+    RAISE EXCEPTION 'FAIL T13: active interval rows=% (want 3), bounded salary rows=% (want 1)', n, bounded;
+  END IF;
+  RAISE NOTICE 'PASS T13: bounded fact splits overlapping valid time and preserves later value';
+END $$;
+
 ROLLBACK;
