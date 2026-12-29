@@ -1,0 +1,137 @@
+{
+  "measured_on": "2026-12-29",
+  "machine": "Apple M5, 16 GB RAM",
+  "postgres": "16.14",
+  "dataset": {
+    "people": 4000,
+    "rows": 99129,
+    "believed": 69317,
+    "current": 39507,
+    "single_valued": 71628,
+    "sources": 70062,
+    "table_mb": 14.9,
+    "total_mb": 47.9,
+    "violations": 0,
+    "load_seconds": 1.8
+  },
+  "concurrency": {
+    "trials": 50,
+    "rows": [
+      {
+        "label": "Simple app code, rules removed",
+        "isolation": "READ COMMITTED",
+        "outcomes": {
+          "commit": 100
+        },
+        "attempts": 1.0,
+        "anomalies": 50
+      },
+      {
+        "label": "Simple app code, rules on",
+        "isolation": "READ COMMITTED",
+        "outcomes": {
+          "commit": 50,
+          "23000": 50
+        },
+        "attempts": 1.0,
+        "anomalies": 0
+      },
+      {
+        "label": "Simple app code, rules on",
+        "isolation": "SERIALIZABLE",
+        "outcomes": {
+          "commit": 50,
+          "40001": 50
+        },
+        "attempts": 1.0,
+        "anomalies": 0
+      },
+      {
+        "label": "remember_interval(), as in this app",
+        "isolation": "READ COMMITTED",
+        "outcomes": {
+          "commit": 50,
+          "23P01": 50
+        },
+        "attempts": 1.0,
+        "anomalies": 0
+      },
+      {
+        "label": "remember_interval()",
+        "isolation": "SERIALIZABLE",
+        "outcomes": {
+          "commit": 50,
+          "40001": 50
+        },
+        "attempts": 1.0,
+        "anomalies": 0
+      },
+      {
+        "label": "remember_interval() with retry",
+        "isolation": "SERIALIZABLE",
+        "outcomes": {
+          "commit": 100
+        },
+        "attempts": 1.5,
+        "anomalies": 0
+      }
+    ]
+  },
+  "performance": {
+    "configs": [
+      "Constraint index only",
+      "Plus B-tree on person and predicate",
+      "All project indexes"
+    ],
+    "queries": [
+      {
+        "name": "Current fact",
+        "ms": [
+          10.348,
+          0.474,
+          0.476
+        ]
+      },
+      {
+        "name": "As of two dates",
+        "ms": [
+          13.058,
+          0.469,
+          0.478
+        ]
+      },
+      {
+        "name": "Full history",
+        "ms": [
+          3.277,
+          0.471,
+          0.477
+        ]
+      },
+      {
+        "name": "Changed between",
+        "ms": [
+          26.807,
+          12.937,
+          12.786
+        ]
+      }
+    ],
+    "write": {
+      "with": 0.204,
+      "without": 0.159,
+      "runs": {
+        "with": [
+          0.193,
+          0.198,
+          0.22
+        ],
+        "without": [
+          0.158,
+          0.156,
+          0.162
+        ]
+      }
+    }
+  }
+}

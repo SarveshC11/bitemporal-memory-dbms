@@ -20,6 +20,7 @@ from phase2.query import (
 )
 
 from .llm import LLMConfigurationError, OpenAICompatibleClient, demo_extract
+from .results import router as results_router
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
@@ -37,6 +38,7 @@ PREDICATES = {
 }
 
 app = FastAPI(title="Bitemporal Memory Store")
+app.include_router(results_router)
 
 
 class TurnRequest(BaseModel):
@@ -493,6 +495,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--surface2);border
 
 <details class="card"><summary>Correction audit <small>fact_corrections</small></summary><div class="content"><div id="corrections"></div></div></details>
 <details class="card"><summary>Original sources <small>sources</small></summary><div class="content"><div id="sources"></div></div></details>
+<details class="card"><summary>Results <small>accuracy, integrity, concurrency and speed</small></summary><div class="content"><div id="results"></div></div></details>
 <script>
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -666,4 +669,4 @@ $('#conversationSelect').addEventListener('change',e=>loadConversation(e.target.
 $('#people').addEventListener('click',e=>{const c=e.target.closest('[data-person]');if(c)selectPerson(c.dataset.person)});
 $('#facts').addEventListener('click',e=>{const b=e.target.closest('[data-fact-action]');if(b&&!b.disabled)correctFact(Number(b.dataset.factId),b.dataset.factAction)});
 renderPresets();refresh().then(()=>{loadTimeline();naturalQuery()});
-</script></div></body></html>"""
+</script><script src="/results.js"></script></div></body></html>"""
